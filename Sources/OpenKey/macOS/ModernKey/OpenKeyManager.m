@@ -6,6 +6,7 @@
 //  Copyright © 2019 Tuyen Mai. All rights reserved.
 //
 
+#import <Carbon/Carbon.h>
 #import "OpenKeyManager.h"
 
 extern void OpenKeyInit(void);
@@ -29,6 +30,40 @@ static BOOL _isInited = NO;
 static CFMachPortRef      eventTap;
 static CGEventMask        eventMask;
 static CFRunLoopSourceRef runLoopSource;
+
+#pragma mark - Event tap health
+// macOS can leave OpenKey in a state where Accessibility still looks granted
+// (AXIsProcessTrusted() == true, the event tap is created and enabled) but the
+// TCC grant is stale, e.g. after a macOS or OpenKey update. In that state every
+// event OpenKey posts (backspaces + accented characters) is silently dropped, so
+// Vietnamese typing stops working in every app. It also disables the tap when
+// the callback is too slow. We detect both by posting a marked probe event and
+// checking that our own tap receives it.
+
+#define OPENKEY_SELFTEST_MARKER 0x4F4B5354 // 'OKST'
+#define OPENKEY_SELFTEST_KEYCODE kVK_F20   // no physical key on Mac keyboards
+
+static BOOL     _selfTestReceived = NO;
+static BOOL     _healthCheckRunning = NO;
+static BOOL     _permissionAlertShown = NO;
+static NSTimer* _healthTimer = nil;
+
+// Called at the top of OpenKeyCallback on the main run loop.
+// Returns YES when the event belongs to OpenKey itself and must be swallowed.
+BOOL OpenKeyHandleControlEvent(CGEventType type, CGEventRef event) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (eventTap) {
+            CGEventTapEnable(eventTap, true);
+        }
+        return NO;
+    }
+    if (type == kCGEventKeyUp && event != NULL &&
+        CGEventGetIntegerValueField(event, kCGEventSourceUserData) == OPENKEY_SELFTEST_MARKER) {
+        _selfTestReceived = YES;
+        return YES;
+    }
+    return NO;
+}
 
 +(BOOL)isInited {
     return _isInited;
@@ -90,6 +125,131 @@ static CFRunLoopSourceRef runLoopSource;
         _isInited = false;
     }
     return YES;
+}
+
+#pragma mark -Permission health check
+
+// Post a marked, invisible key-up through the HID tap and report whether our
+// own session tap saw it. If OpenKey can no longer post or listen to events
+// the probe never arrives.
++(void)runSelfTest:(void (^)(BOOL ok))completion {
+    if (!_isInited || !eventTap) {
+        completion(NO);
+        return;
+    }
+    // While Secure Event Input is on (password fields...), taps receive no key
+    // events at all, so the probe proves nothing. Treat it as healthy.
+    if (IsSecureEventInputEnabled()) {
+        completion(YES);
+        return;
+    }
+    if (!CGEventTapIsEnabled(eventTap)) {
+        CGEventTapEnable(eventTap, true);
+    }
+    _selfTestReceived = NO;
+    CGEventRef probe = CGEventCreateKeyboardEvent(NULL, OPENKEY_SELFTEST_KEYCODE, false);
+    if (probe == NULL) {
+        completion(YES);
+        return;
+    }
+    CGEventSetIntegerValueField(probe, kCGEventSourceUserData, OPENKEY_SELFTEST_MARKER);
+    CGEventPost(kCGHIDEventTap, probe);
+    CFRelease(probe);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        completion(_selfTestReceived);
+    });
+}
+
++(void)checkHealth {
+    if (_healthCheckRunning || _permissionAlertShown) {
+        return;
+    }
+    _healthCheckRunning = YES;
+    if (!_isInited) {
+        [self initEventTap];
+    }
+    [self runSelfTest:^(BOOL ok) {
+        if (ok) {
+            _healthCheckRunning = NO;
+            return;
+        }
+        // Second chance: recreate the tap, then probe again before bothering the user.
+        [self stopEventTap];
+        [self initEventTap];
+        [self runSelfTest:^(BOOL okAfterRetry) {
+            _healthCheckRunning = NO;
+            if (!okAfterRetry) {
+                [self showPermissionBrokenAlert];
+            }
+        }];
+    }];
+}
+
++(void)scheduleHealthCheckAfter:(NSTimeInterval)delay {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self checkHealth];
+    });
+}
+
++(void)startHealthCheck {
+    if (_healthTimer != nil) {
+        return;
+    }
+    [self scheduleHealthCheckAfter:2.0];
+    _healthTimer = [NSTimer scheduledTimerWithTimeInterval:120.0
+                                                    target:self
+                                                  selector:@selector(checkHealth)
+                                                  userInfo:nil
+                                                   repeats:YES];
+    [[NSDistributedNotificationCenter defaultCenter] addObserverForName:@"com.apple.screenIsUnlocked"
+                                                                 object:nil
+                                                                  queue:[NSOperationQueue mainQueue]
+                                                             usingBlock:^(NSNotification *note) {
+        [self scheduleHealthCheckAfter:2.0];
+    }];
+}
+
++(void)showPermissionBrokenAlert {
+    _permissionAlertShown = YES; // ask once per run; the menu item stays available
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"OpenKey đang bị macOS chặn quyền nên không gõ được tiếng Việt"];
+    [alert setInformativeText:@"Lỗi này thường xảy ra sau khi cập nhật macOS hoặc OpenKey: trong Cài đặt vẫn thấy OpenKey được bật, nhưng quyền thực tế đã mất hiệu lực.\n\nBấm \"Sửa quyền\" để OpenKey xoá quyền cũ và khởi động lại, sau đó bật lại OpenKey trong Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng."];
+    [alert addButtonWithTitle:@"Sửa quyền"];
+    [alert addButtonWithTitle:@"Để sau"];
+    [alert.window setLevel:NSStatusWindowLevel];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        [self resetPermissionsAndRelaunch];
+    }
+}
+
+// Remove OpenKey's stale TCC entries so macOS asks again with a fresh grant.
+// tccutil may reset the calling app's own entries without admin rights.
++(void)resetPermissionsAndRelaunch {
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    for (NSString *service in @[@"Accessibility", @"ListenEvent", @"PostEvent"]) {
+        @try {
+            NSTask *task = [[NSTask alloc] init];
+            task.launchPath = @"/usr/bin/tccutil";
+            task.arguments = @[@"reset", service, bundleId];
+            [task launch];
+            [task waitUntilExit];
+        } @catch (NSException *exception) {
+            NSLog(@"OpenKey: tccutil reset %@ failed: %@", service, exception);
+        }
+    }
+    [self relaunch];
+}
+
+// Start a fresh copy once this process has exited (OpenKey allows one instance per user).
++(void)relaunch {
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    NSString *pid = [NSString stringWithFormat:@"%d", [[NSProcessInfo processInfo] processIdentifier]];
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/bin/sh";
+    task.arguments = @[@"-c", @"while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$0\"", bundlePath, pid];
+    [task launch];
+    [NSApp terminate:nil];
 }
 
 +(NSArray*)getTableCodes {

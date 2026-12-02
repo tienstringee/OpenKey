@@ -48,6 +48,9 @@ extern int vFixChromiumBrowser;
 extern int vPerformLayoutCompat;
 
 extern "C" {
+    //defined in OpenKeyManager.m
+    BOOL OpenKeyHandleControlEvent(CGEventType type, CGEventRef event);
+
     //app which must sent special empty character
     NSArray* _niceSpaceApp = @[@"com.sublimetext.3",
                                @"com.sublimetext.2",
@@ -599,6 +602,14 @@ extern "C" {
      * MAIN Callback.
      */
     CGEventRef OpenKeyCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+        //re-enable the tap when macOS disables it; swallow OpenKey's own health probe
+        if (OpenKeyHandleControlEvent(type, event)) {
+            return NULL;
+        }
+        if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+            return event;
+        }
+
         //dont handle my event
         if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == CGEventSourceGetSourceStateID(myEventSource)) {
             return event;

@@ -18,6 +18,12 @@ typedef void (^CheckNewVersionCallback)(void);
 +(BOOL)initEventTap;
 +(BOOL)stopEventTap;
 
+// Permission / event tap health
++(void)startHealthCheck;
++(void)scheduleHealthCheckAfter:(NSTimeInterval)delay;
++(void)resetPermissionsAndRelaunch;
++(void)relaunch;
+
 +(NSArray*)getTableCodes;
 
 +(NSString*)getBuildDate;

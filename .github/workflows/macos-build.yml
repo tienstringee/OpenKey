@@ -1,0 +1,49 @@
+name: macOS Build
+
+on:
+  push:
+    branches: [ "master", "fix/**" ]
+    paths:
+      - "Sources/OpenKey/macOS/**"
+      - "Sources/OpenKey/engine/**"
+      - ".github/workflows/macos-build.yml"
+  pull_request:
+    branches: [ "master" ]
+    paths:
+      - "Sources/OpenKey/macOS/**"
+      - "Sources/OpenKey/engine/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Build OpenKey.app (ad-hoc signed)
+      run: |
+        xcodebuild \
+          -project Sources/OpenKey/macOS/OpenKey.xcodeproj \
+          -scheme OpenKey \
+          -configuration Release \
+          -derivedDataPath build \
+          ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+          MACOSX_DEPLOYMENT_TARGET=10.14 \
+          CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+          build
+
+    - name: Package
+      run: |
+        APP=build/Build/Products/Release/OpenKey.app
+        codesign --verify --deep --verbose=2 "$APP" || true
+        ditto -c -k --keepParent "$APP" OpenKey-macOS.zip
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: OpenKey-macOS
+        path: OpenKey-macOS.zip

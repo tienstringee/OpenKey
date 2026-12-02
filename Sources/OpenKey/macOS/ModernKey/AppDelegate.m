@@ -94,7 +94,7 @@ extern bool convertToolDontAlertWhenCompleted;
 -(void)askPermission {
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setMessageText: [NSString stringWithFormat:@"OpenKey cần bạn cấp quyền để có thể hoạt động!"]];
-    [alert setInformativeText:@"Vui lòng chạy lại ứng dụng sau khi cấp quyền."];
+    [alert setInformativeText:@"Bật OpenKey trong Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng. OpenKey sẽ tự khởi động lại khi được cấp quyền."];
 
     [alert addButtonWithTitle:@"Không"];
     [alert addButtonWithTitle:@"Cấp quyền"];
@@ -106,6 +106,20 @@ extern bool convertToolDontAlertWhenCompleted;
 
     if (res == 1001) {
         MJAccessibilityOpenPanel();
+        // Wait for the grant, then restart so the event tap is created with it.
+        // Give up after 10 minutes so a forgotten prompt doesn't leave OpenKey hanging.
+        __block int secondsWaited = 0;
+        [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+            secondsWaited++;
+            if (MJAccessibilityIsEnabled()) {
+                [timer invalidate];
+                [OpenKeyManager relaunch];
+            } else if (secondsWaited >= 600) {
+                [timer invalidate];
+                [NSApp terminate:0];
+            }
+        }];
+        return;
     }
 
     [NSApp terminate:0];
@@ -171,6 +185,8 @@ extern bool convertToolDontAlertWhenCompleted;
             }
         }
         [self setQuickConvertString];
+        // Detect a stale permission / disabled tap and offer to repair it
+        [OpenKeyManager startHealthCheck];
     });
     
     //load default config if is first launch
@@ -233,6 +249,7 @@ extern bool convertToolDontAlertWhenCompleted;
     [theMenu addItemWithTitle:@"Bảng điều khiển..." action:@selector(onControlPanelSelected) keyEquivalent:@""];
     [theMenu addItemWithTitle:@"Gõ tắt..." action:@selector(onMacroSelected) keyEquivalent:@""];
     [theMenu addItemWithTitle:@"Giới thiệu" action:@selector(onAboutSelected) keyEquivalent:@""];
+    [theMenu addItemWithTitle:@"Sửa lỗi quyền..." action:@selector(onFixPermissionSelected) keyEquivalent:@""];
     [theMenu addItem:[NSMenuItem separatorItem]];
     
     [theMenu addItemWithTitle:@"Thoát" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -536,6 +553,20 @@ extern bool convertToolDontAlertWhenCompleted;
 #pragma mark Reset OpenKey after mac computer awake
 -(void)receiveWakeNote: (NSNotification*)note {
     [OpenKeyManager initEventTap];
+    [OpenKeyManager scheduleHealthCheckAfter:3.0];
+}
+
+-(void)onFixPermissionSelected {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"Đặt lại quyền của OpenKey?"];
+    [alert setInformativeText:@"Dùng khi OpenKey đang chạy nhưng không gõ được tiếng Việt ở mọi ứng dụng. OpenKey sẽ xoá quyền Trợ năng cũ và khởi động lại; bạn chỉ cần bật lại OpenKey trong Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng."];
+    [alert addButtonWithTitle:@"Đặt lại"];
+    [alert addButtonWithTitle:@"Huỷ"];
+    [alert.window setLevel:NSStatusWindowLevel];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        [OpenKeyManager resetPermissionsAndRelaunch];
+    }
 }
 
 -(void)receiveSleepNote: (NSNotification*)note {
