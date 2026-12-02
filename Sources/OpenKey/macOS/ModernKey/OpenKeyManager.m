@@ -179,6 +179,7 @@ BOOL OpenKeyHandleControlEvent(CGEventType type, CGEventRef event) {
         [self runSelfTest:^(BOOL okAfterRetry) {
             _healthCheckRunning = NO;
             if (!okAfterRetry) {
+                _permissionAlertShown = YES; // ask once per run; the menu item stays available
                 [self showPermissionBrokenAlert];
             }
         }];
@@ -210,7 +211,6 @@ BOOL OpenKeyHandleControlEvent(CGEventType type, CGEventRef event) {
 }
 
 +(void)showPermissionBrokenAlert {
-    _permissionAlertShown = YES; // ask once per run; the menu item stays available
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setMessageText:@"OpenKey đang bị macOS chặn quyền nên không gõ được tiếng Việt"];
     [alert setInformativeText:@"Lỗi này thường xảy ra sau khi cập nhật macOS hoặc OpenKey: trong Cài đặt vẫn thấy OpenKey được bật, nhưng quyền thực tế đã mất hiệu lực.\n\nBấm \"Sửa quyền\" để OpenKey xoá quyền cũ và khởi động lại, sau đó bật lại OpenKey trong Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng."];
@@ -225,31 +225,55 @@ BOOL OpenKeyHandleControlEvent(CGEventType type, CGEventRef event) {
 
 // Remove OpenKey's stale TCC entries so macOS asks again with a fresh grant.
 // tccutil may reset the calling app's own entries without admin rights.
++(NSArray<NSArray<NSString*>*>*)permissionResetArgumentsForBundleId:(NSString*)bundleId {
+    NSMutableArray *commands = [NSMutableArray array];
+    for (NSString *service in @[@"Accessibility", @"ListenEvent", @"PostEvent"]) {
+        [commands addObject:@[@"reset", service, bundleId]];
+    }
+    return commands;
+}
+
 +(void)resetPermissionsAndRelaunch {
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
-    for (NSString *service in @[@"Accessibility", @"ListenEvent", @"PostEvent"]) {
+    for (NSArray<NSString*> *arguments in [self permissionResetArgumentsForBundleId:bundleId]) {
         @try {
             NSTask *task = [[NSTask alloc] init];
             task.launchPath = @"/usr/bin/tccutil";
-            task.arguments = @[@"reset", service, bundleId];
+            task.arguments = arguments;
             [task launch];
             [task waitUntilExit];
         } @catch (NSException *exception) {
-            NSLog(@"OpenKey: tccutil reset %@ failed: %@", service, exception);
+            NSLog(@"OpenKey: tccutil %@ failed: %@", arguments, exception);
         }
     }
     [self relaunch];
 }
 
+// /bin/sh arguments that wait for `pid` to exit, then run `opener bundlePath`.
+// Values are passed as positional parameters, never spliced into the script.
++(NSArray<NSString*>*)relaunchArgumentsForBundlePath:(NSString*)bundlePath pid:(pid_t)pid opener:(NSString*)opener {
+    return @[@"-c",
+             @"while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; \"$2\" \"$0\"",
+             bundlePath,
+             [NSString stringWithFormat:@"%d", pid],
+             opener];
+}
+
 // Start a fresh copy once this process has exited (OpenKey allows one instance per user).
 +(void)relaunch {
-    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
-    NSString *pid = [NSString stringWithFormat:@"%d", [[NSProcessInfo processInfo] processIdentifier]];
     NSTask *task = [[NSTask alloc] init];
     task.launchPath = @"/bin/sh";
-    task.arguments = @[@"-c", @"while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$0\"", bundlePath, pid];
+    task.arguments = [self relaunchArgumentsForBundlePath:[[NSBundle mainBundle] bundlePath]
+                                                      pid:[[NSProcessInfo processInfo] processIdentifier]
+                                                   opener:@"/usr/bin/open"];
     [task launch];
     [NSApp terminate:nil];
+}
+
++(void)resetHealthStateForTesting {
+    _healthCheckRunning = NO;
+    _permissionAlertShown = NO;
+    _selfTestReceived = NO;
 }
 
 +(NSArray*)getTableCodes {

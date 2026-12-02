@@ -24,6 +24,14 @@ typedef void (^CheckNewVersionCallback)(void);
 +(void)resetPermissionsAndRelaunch;
 +(void)relaunch;
 
+// Exposed for tests
++(void)checkHealth;
++(void)runSelfTest:(void (^)(BOOL ok))completion;
++(void)showPermissionBrokenAlert;
++(NSArray<NSArray<NSString*>*>*)permissionResetArgumentsForBundleId:(NSString*)bundleId;
++(NSArray<NSString*>*)relaunchArgumentsForBundlePath:(NSString*)bundlePath pid:(pid_t)pid opener:(NSString*)opener;
++(void)resetHealthStateForTesting;
+
 +(NSArray*)getTableCodes;
 
 +(NSString*)getBuildDate;

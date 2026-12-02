@@ -18,6 +18,22 @@ permissions:
   contents: read
 
 jobs:
+  unit-tests:
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v4
+    - name: OpenKeyManager unit tests
+      run: Sources/OpenKey/macOS/Tests/run_unit_tests.sh
+
+  probe-integration:
+    # Real event tap + real TCC states (none / granted / stale / re-granted).
+    # Edits the runner's TCC database, which is fine on a throwaway VM.
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v4
+    - name: Permission probe against real TCC
+      run: Sources/OpenKey/macOS/Tests/run_probe_integration.sh
+
   build:
     runs-on: macos-15
 
