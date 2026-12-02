@@ -64,7 +64,9 @@ tcc_revoke() {
 }
 
 tcc_grant_current_signature() {
-    codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p' > "$WORK/req.txt"
+    # ad-hoc signatures print it as "# designated => cdhash H\"...\""
+    codesign -d -r- "$APP" 2>&1 | sed -n 's/^#* *designated => //p' > "$WORK/req.txt"
+    echo "requirement: $(cat "$WORK/req.txt")"
     csreq -r "$WORK/req.txt" -b "$WORK/req.bin"
     local hex
     hex="$(xxd -p "$WORK/req.bin" | tr -d '\n')"
@@ -80,7 +82,13 @@ FAILED=0
 run_case() {
     local name="$1" expected="$2"
     rm -f "$WORK/result.txt"
-    open -W -n "$APP" --args --out "$WORK/result.txt"
+    # launched through LaunchServices so TCC treats it as its own app;
+    # `open -W` can't track it on CI, so wait for the result file instead
+    open -n "$APP" --args --out "$WORK/result.txt"
+    for _ in $(seq 1 100); do
+        [ -s "$WORK/result.txt" ] && break
+        sleep 0.2
+    done
     local result
     result="$(cat "$WORK/result.txt" 2>/dev/null || echo "no result")"
     if [[ "$result" == *"probe=$expected"* ]]; then
