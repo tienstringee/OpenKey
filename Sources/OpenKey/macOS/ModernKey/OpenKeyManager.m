@@ -322,21 +322,20 @@ BOOL OpenKeyHandleControlEvent(CGEventType type, CGEventRef event) {
     }
 }
 
+// The holder macOS reports is the app that was active when Secure Input was
+// turned on. That is the culprit when an app forgets to turn it off after a
+// password field (the usual case), but a background process turning it on is
+// blamed on whatever app was in front. So we only name the app and leave the
+// quitting to the user rather than offering to quit something innocent.
 +(void)showSecureInputAlertForHolder:(pid_t)pid {
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     NSString *name = [self nameOfProcess:pid] ?: [NSString stringWithFormat:@"tiến trình %d", pid];
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setMessageText:[NSString stringWithFormat:@"%@ đang chặn bộ gõ nên không gõ được tiếng Việt", name]];
-    [alert setInformativeText:[NSString stringWithFormat:@"%@ đang bật chế độ nhập bảo mật (Secure Input). Khi chế độ này bật, macOS giấu mọi phím bạn gõ khỏi các bộ gõ, ở tất cả các app chứ không riêng OpenKey.\n\nỨng dụng thường bật chế độ này khi bạn ở ô mật khẩu, nhưng đôi khi quên tắt. Hãy bấm ra khỏi ô mật khẩu, hoặc thoát hẳn %@ rồi mở lại.", name, name]];
-    if (app != nil) {
-        [alert addButtonWithTitle:[NSString stringWithFormat:@"Thoát %@", name]];
-    }
-    [alert addButtonWithTitle:@"Để sau"];
+    [alert setInformativeText:[NSString stringWithFormat:@"macOS cho biết %@ đang bật chế độ nhập bảo mật (Secure Input) đã hơn 1 phút. Khi chế độ này bật, macOS giấu mọi phím bạn gõ khỏi các bộ gõ, ở tất cả các app chứ không riêng OpenKey.\n\nỨng dụng thường bật chế độ này khi bạn ở ô mật khẩu, nhưng đôi khi quên tắt. Hãy bấm ra khỏi ô mật khẩu, hoặc thoát hẳn %@ (Cmd+Q) rồi mở lại.", name, name]];
+    [alert addButtonWithTitle:@"Đã hiểu"];
     [alert.window setLevel:NSStatusWindowLevel];
     [NSApp activateIgnoringOtherApps:YES];
-    if ([alert runModal] == NSAlertFirstButtonReturn && app != nil) {
-        [app terminate]; // a normal quit, same as Cmd+Q: the app can still ask to save
-    }
+    [alert runModal];
 }
 
 +(void)showPermissionBrokenAlert {
