@@ -246,6 +246,94 @@ int main(int argc, const char * argv[]) {
             [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
         });
 
+        printf("Secure Event Input watch\n");
+
+        runTest("finds the holder in this user's console session", ^{
+            uid_t me = getuid();
+            NSArray *users = @[
+                @{@"kCGSSessionUserIDKey": @(me + 1), @"kCGSSessionSecureInputPID": @111},
+                @{@"kCGSSessionUserIDKey": @(me), @"kCGSSessionSecureInputPID": @6030},
+            ];
+            CHECK_EQ_INT([OpenKeyManager secureInputHolderFromConsoleUsers:users uid:me], 6030);
+        });
+
+        runTest("no holder: missing key, other users only, or malformed data", ^{
+            uid_t me = getuid();
+            NSArray *noHolder = @[@{@"kCGSSessionUserIDKey": @(me)}];
+            CHECK_EQ_INT([OpenKeyManager secureInputHolderFromConsoleUsers:noHolder uid:me], 0);
+            NSArray *otherUserOnly = @[@{@"kCGSSessionUserIDKey": @(me + 1), @"kCGSSessionSecureInputPID": @5}];
+            NSArray *malformed = @[@"junk", @{@"kCGSSessionUserIDKey": @"x", @"kCGSSessionSecureInputPID": @"y"}];
+            CHECK_EQ_INT([OpenKeyManager secureInputHolderFromConsoleUsers:otherUserOnly uid:me], 0);
+            CHECK_EQ_INT([OpenKeyManager secureInputHolderFromConsoleUsers:malformed uid:me], 0);
+            CHECK_EQ_INT([OpenKeyManager secureInputHolderFromConsoleUsers:(NSArray*)@{} uid:me], 0);
+            CHECK_EQ_INT([OpenKeyManager secureInputHolderFromConsoleUsers:nil uid:me], 0);
+        });
+
+        // pid 1 (launchd) stands in for an app that is neither OpenKey nor loginwindow
+        runTest("warns only after the same app holds it for 60 seconds", ^{
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:1000], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:1030], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:1059], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:1060], 1);
+        });
+
+        runTest("warns once per holder until it lets go", ^{
+            [OpenKeyManager noteSecureInputHolder:1 at:0];
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:61], 1);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:200], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:0 at:210], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:220], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:281], 1);
+        });
+
+        runTest("a short password-field visit never warns", ^{
+            [OpenKeyManager noteSecureInputHolder:1 at:0];
+            [OpenKeyManager noteSecureInputHolder:1 at:50];
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:0 at:55], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:70], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:1 at:100], 0);
+        });
+
+        runTest("a different holder restarts the clock", ^{
+            [OpenKeyManager noteSecureInputHolder:1 at:0];
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:2 at:59], 0);
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:2 at:100], 0);
+        });
+
+        runTest("never warns about OpenKey itself", ^{
+            pid_t me = [[NSProcessInfo processInfo] processIdentifier];
+            CHECK([OpenKeyManager isExpectedSecureInputHolder:me], "own pid is expected");
+            CHECK(![OpenKeyManager isExpectedSecureInputHolder:1], "launchd is not");
+            [OpenKeyManager noteSecureInputHolder:me at:0];
+            CHECK_EQ_INT([OpenKeyManager noteSecureInputHolder:me at:600], 0);
+        });
+
+        runTest("checkSecureInput alerts with the holder it found, only once", ^{
+            __block int alerts = 0;
+            __block pid_t alertedFor = 0;
+            NSMutableDictionary *originals = [NSMutableDictionary dictionary];
+            stubClassMethod(@selector(currentSecureInputHolder), ^pid_t(id cls) { return 1; }, originals);
+            stubClassMethod(@selector(showSecureInputAlertForHolder:), ^(id cls, pid_t pid) { alerts++; alertedFor = pid; }, originals);
+            [OpenKeyManager noteSecureInputHolder:1 at:[NSDate timeIntervalSinceReferenceDate] - 120];
+            [OpenKeyManager checkSecureInput];
+            [OpenKeyManager checkSecureInput];
+            restoreClassMethods(originals);
+            CHECK_EQ_INT(alerts, 1);
+            CHECK_EQ_INT(alertedFor, 1);
+        });
+
+        runTest("reads the real holder from the system (this test process)", ^{
+            CHECK_EQ_INT([OpenKeyManager currentSecureInputHolder], 0);
+            EnableSecureEventInput();
+            pid_t holder = [OpenKeyManager currentSecureInputHolder];
+            DisableSecureEventInput();
+            // WindowServer names the app responsible for us: this process when it
+            // was launched on its own, or the GUI app that started it (a terminal...)
+            CHECK(holder > 0, "a holder must be reported while Secure Input is on");
+            CHECK(kill(holder, 0) == 0, "holder %d must be a live process", holder);
+            CHECK_EQ_INT([OpenKeyManager currentSecureInputHolder], 0);
+        });
+
         printf("\n%d checks, %d failed\n", gChecks, gFailures);
         return gFailures == 0 ? 0 : 1;
     }

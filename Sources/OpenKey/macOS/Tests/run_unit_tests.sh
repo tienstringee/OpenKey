@@ -9,7 +9,7 @@ mkdir -p "$OUT"
 clang -fobjc-arc -fmodules -mmacosx-version-min=10.14 -Wall -Wno-deprecated-declarations \
     -I"$SRC" \
     "$SRC/OpenKeyManager.m" "$HERE/TestStubs.m" "$HERE/OpenKeyManagerTests.m" \
-    -framework Cocoa -framework Carbon \
+    -framework Cocoa -framework Carbon -framework IOKit \
     -o "$OUT/OpenKeyManagerTests"
 
 "$OUT/OpenKeyManagerTests"

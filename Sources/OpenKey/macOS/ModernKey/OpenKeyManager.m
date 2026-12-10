@@ -7,6 +7,8 @@
 //
 
 #import <Carbon/Carbon.h>
+#import <IOKit/IOKitLib.h>
+#include <libproc.h>
 #import "OpenKeyManager.h"
 
 extern void OpenKeyInit(void);
@@ -47,6 +49,17 @@ static BOOL     _selfTestReceived = NO;
 static BOOL     _healthCheckRunning = NO;
 static BOOL     _permissionAlertShown = NO;
 static NSTimer* _healthTimer = nil;
+
+// Secure Event Input: while any app has it on, macOS hides every keystroke from
+// event taps, so OpenKey (and every other input tool) stops working everywhere.
+// Apps turn it on for password fields, but some (Chrome, terminals...) leave it
+// on long after. We track who holds it and tell the user once it looks stuck.
+static const NSTimeInterval kSecureInputStuckAfter = 60.0;
+static const NSTimeInterval kSecureInputPollInterval = 10.0;
+static pid_t          _secureInputHolder = 0;
+static NSTimeInterval _secureInputSince = 0;
+static pid_t          _secureInputAlertedHolder = 0;
+static NSTimer*       _secureInputTimer = nil;
 
 // Called at the top of OpenKeyCallback on the main run loop.
 // Returns YES when the event belongs to OpenKey itself and must be swallowed.
@@ -208,6 +221,122 @@ BOOL OpenKeyHandleControlEvent(CGEventType type, CGEventRef event) {
                                                              usingBlock:^(NSNotification *note) {
         [self scheduleHealthCheckAfter:2.0];
     }];
+    _secureInputTimer = [NSTimer scheduledTimerWithTimeInterval:kSecureInputPollInterval
+                                                         target:self
+                                                       selector:@selector(checkSecureInput)
+                                                       userInfo:nil
+                                                        repeats:YES];
+}
+
+#pragma mark -Secure Event Input watch
+
+// The holder is published by WindowServer in the IOConsoleUsers registry
+// property (what `ioreg -l | grep SecureInput` shows), one entry per session.
++(pid_t)secureInputHolderFromConsoleUsers:(NSArray*)users uid:(uid_t)uid {
+    if (![users isKindOfClass:[NSArray class]]) {
+        return 0;
+    }
+    for (NSDictionary *session in users) {
+        if (![session isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSNumber *sessionUid = session[@"kCGSSessionUserIDKey"];
+        NSNumber *holder = session[@"kCGSSessionSecureInputPID"];
+        if ([sessionUid isKindOfClass:[NSNumber class]] && sessionUid.unsignedIntValue == uid &&
+            [holder isKindOfClass:[NSNumber class]] && holder.intValue > 0) {
+            return holder.intValue;
+        }
+    }
+    return 0;
+}
+
++(pid_t)currentSecureInputHolder {
+    if (!IsSecureEventInputEnabled()) {
+        return 0;
+    }
+    io_registry_entry_t root = IORegistryGetRootEntry(MACH_PORT_NULL) /* default main port */;
+    if (root == MACH_PORT_NULL) {
+        return 0;
+    }
+    CFTypeRef users = IORegistryEntryCreateCFProperty(root, CFSTR("IOConsoleUsers"), kCFAllocatorDefault, 0);
+    IOObjectRelease(root);
+    if (users == NULL) {
+        return 0;
+    }
+    pid_t holder = [self secureInputHolderFromConsoleUsers:(__bridge NSArray*)users uid:getuid()];
+    CFRelease(users);
+    return holder;
+}
+
++(NSString*)nameOfProcess:(pid_t)pid {
+    NSString *name = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].localizedName;
+    if (name.length > 0) {
+        return name;
+    }
+    char buffer[2 * MAXCOMLEN] = {0};
+    if (proc_name(pid, buffer, sizeof(buffer)) > 0) {
+        return [NSString stringWithUTF8String:buffer];
+    }
+    return nil;
+}
+
+// The lock screen and OpenKey itself hold Secure Input for good reasons.
++(BOOL)isExpectedSecureInputHolder:(pid_t)pid {
+    if (pid == [[NSProcessInfo processInfo] processIdentifier]) {
+        return YES;
+    }
+    NSString *name = [self nameOfProcess:pid];
+    return [name isEqualToString:@"loginwindow"];
+}
+
+// Feed one observation of the holder (0 = nobody). Returns the pid to warn the
+// user about once the same app has held Secure Input for kSecureInputStuckAfter
+// seconds, at most once per holder until it lets go; otherwise 0.
++(pid_t)noteSecureInputHolder:(pid_t)holder at:(NSTimeInterval)now {
+    if (holder <= 0) {
+        _secureInputHolder = 0;
+        _secureInputAlertedHolder = 0;
+        return 0;
+    }
+    if (holder != _secureInputHolder) {
+        _secureInputHolder = holder;
+        _secureInputSince = now;
+        _secureInputAlertedHolder = 0;
+        return 0;
+    }
+    if (now - _secureInputSince < kSecureInputStuckAfter || _secureInputAlertedHolder == holder) {
+        return 0;
+    }
+    if ([self isExpectedSecureInputHolder:holder]) {
+        return 0;
+    }
+    _secureInputAlertedHolder = holder;
+    return holder;
+}
+
++(void)checkSecureInput {
+    pid_t stuck = [self noteSecureInputHolder:[self currentSecureInputHolder]
+                                           at:[NSDate timeIntervalSinceReferenceDate]];
+    if (stuck > 0) {
+        [self showSecureInputAlertForHolder:stuck];
+    }
+}
+
++(void)showSecureInputAlertForHolder:(pid_t)pid {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSString *name = [self nameOfProcess:pid] ?: [NSString stringWithFormat:@"tiến trình %d", pid];
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:[NSString stringWithFormat:@"%@ đang chặn bộ gõ nên không gõ được tiếng Việt", name]];
+    [alert setInformativeText:[NSString stringWithFormat:@"%@ đang bật chế độ nhập bảo mật (Secure Input). Khi chế độ này bật, macOS giấu mọi phím bạn gõ khỏi các bộ gõ, ở tất cả các app chứ không riêng OpenKey.\n\nỨng dụng thường bật chế độ này khi bạn ở ô mật khẩu, nhưng đôi khi quên tắt. Hãy bấm ra khỏi ô mật khẩu, hoặc thoát hẳn %@ rồi mở lại.", name, name]];
+    if (app != nil) {
+        [alert addButtonWithTitle:[NSString stringWithFormat:@"Thoát %@", name]];
+    }
+    [alert addButtonWithTitle:@"Để sau"];
+    [alert.window setLevel:NSStatusWindowLevel];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([alert runModal] == NSAlertFirstButtonReturn && app != nil) {
+        [app terminate]; // a normal quit, same as Cmd+Q: the app can still ask to save
+    }
 }
 
 +(void)showPermissionBrokenAlert {
@@ -274,6 +403,9 @@ BOOL OpenKeyHandleControlEvent(CGEventType type, CGEventRef event) {
     _healthCheckRunning = NO;
     _permissionAlertShown = NO;
     _selfTestReceived = NO;
+    _secureInputHolder = 0;
+    _secureInputSince = 0;
+    _secureInputAlertedHolder = 0;
 }
 
 +(NSArray*)getTableCodes {

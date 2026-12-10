@@ -34,7 +34,7 @@ build_app() {
     clang -fobjc-arc -fmodules -mmacosx-version-min=10.14 -Wno-deprecated-declarations \
         -I"$SRC" \
         "$SRC/OpenKeyManager.m" "$HERE/TestStubs.m" "$HERE/ProbeHarness.m" \
-        -framework Cocoa -framework Carbon \
+        -framework Cocoa -framework Carbon -framework IOKit \
         -Wl,-sectcreate,__TEXT,__probe_variant,"$WORK/variant.txt" \
         -o "$APP/Contents/MacOS/ProbeHarness"
     cat > "$APP/Contents/Info.plist" <<PLIST

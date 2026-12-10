@@ -31,6 +31,12 @@ typedef void (^CheckNewVersionCallback)(void);
 +(NSArray<NSArray<NSString*>*>*)permissionResetArgumentsForBundleId:(NSString*)bundleId;
 +(NSArray<NSString*>*)relaunchArgumentsForBundlePath:(NSString*)bundlePath pid:(pid_t)pid opener:(NSString*)opener;
 +(void)resetHealthStateForTesting;
++(void)checkSecureInput;
++(pid_t)secureInputHolderFromConsoleUsers:(NSArray*)users uid:(uid_t)uid;
++(pid_t)currentSecureInputHolder;
++(BOOL)isExpectedSecureInputHolder:(pid_t)pid;
++(pid_t)noteSecureInputHolder:(pid_t)holder at:(NSTimeInterval)now;
++(void)showSecureInputAlertForHolder:(pid_t)pid;
 
 +(NSArray*)getTableCodes;
 
